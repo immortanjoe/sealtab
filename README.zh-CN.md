@@ -1,0 +1,81 @@
+# SealTab
+
+[![CI](https://github.com/immortanjoe/sealtab/actions/workflows/ci.yml/badge.svg)](https://github.com/immortanjoe/sealtab/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/immortanjoe/sealtab)](https://github.com/immortanjoe/sealtab/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+**SealTab** 是一个面向 macOS 的超轻量、断网保护（Fail-Closed）容器化浏览器封装方案（基于 OrbStack / Docker + Mihomo TUN）。
+
+它将 Chromium 运行在极简 Linux 容器内，并强制接管全部出站流量走 Mihomo 代理隧道——无需运行笨重的桌面虚拟机，即可获得进程、浏览器数据与网络出口的隔离体验，适合远程访问私有 Agent、隔离敏感会话等场景。
+
+## 核心特性
+
+- **极致轻量**：依托 OrbStack 原生 Apple Virtualization 微虚拟机，按需占用内存，停止后近乎零消耗。
+- **断网保护（Fail-Closed）**：浏览器容器通过 `network_mode: service:mihomo` 完全绑定到代理容器网卡，规则中不设 `DIRECT` 兜底；代理节点断开或容器停止时立即断网，绝不回退到宿主机直连。
+- **防 DNS / IPv6 泄露**：容器层直接禁用 IPv6，DNS 经由 Mihomo Fake-IP + DoH 走代理隧道解析。
+- **低宿主机痕迹**：浏览器进程、Cookie、历史记录和插件均封闭在容器内，支持 `sealtab wipe` 一键彻底清空。
+
+## 环境要求
+
+- macOS（Apple Silicon 或 Intel），推荐安装 [OrbStack](https://orbstack.dev/)：
+  ```bash
+  brew install --cask orbstack
+  open -a OrbStack
+  ```
+- 一个 [Mihomo](https://github.com/MetaCubeX/mihomo) 支持的代理节点（Shadowsocks / VLESS / Trojan / Hysteria2 / WireGuard 等）。
+
+## 快速开始
+
+1. 克隆仓库并链接 CLI：
+   ```bash
+   git clone https://github.com/immortanjoe/sealtab.git
+   cd sealtab
+   chmod +x bin/sealtab
+   ln -sf "$(pwd)/bin/sealtab" /opt/homebrew/bin/sealtab
+   ```
+   *（Intel Mac 可链接至 `/usr/local/bin/sealtab`。）*
+
+2. 初始化本地配置目录：
+   ```bash
+   sealtab init
+   ```
+
+3. 编辑 `~/.sealtab/mihomo/config.yaml`，将 `proxies:` 下的占位配置替换为你的真实代理节点。
+
+4. 启动并验证出口 IP：
+   ```bash
+   sealtab up
+   sealtab check
+   sealtab open
+   ```
+
+## 常用命令
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `sealtab init` | 初始化 `~/.sealtab` 目录并生成 Fail-Closed 代理模板 |
+| `sealtab up` | 启动 Mihomo 代理容器与隔离 Chromium 容器 |
+| `sealtab down` | 停止并移除容器（保留配置与浏览器数据） |
+| `sealtab open` | 在宿主机浏览器中打开 `http://127.0.0.1:3000` |
+| `sealtab check` | 从容器内部检测出口 IP，验证代理是否生效 |
+| `sealtab status` | 查看容器运行状态 |
+| `sealtab logs [service]` | 查看 `mihomo` 或 `chromium` 实时日志 |
+| `sealtab wipe` | 停止容器并清空浏览器 Profile（Cookie、历史与缓存） |
+
+### 环境变量
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `SEALTAB_HOME` | `~/.sealtab` | 存放代理配置与浏览器 Profile 的目录 |
+| `SEALTAB_PORT` | `3000` | 本地 KasmVNC 访问端口 |
+| `SEALTAB_TZ` | `Asia/Shanghai` | 容器时区 |
+
+## 安全边界说明
+
+SealTab 可以隔离浏览器进程、本地浏览数据以及真实出站网络流量，但**任何本地容器或虚拟机都无法屏蔽宿主机层面的截屏/录屏、键盘记录器或内核级安全审计**——画面渲染和键鼠输入依然必须经过宿主机操作系统。
+
+## 开源协议
+
+MIT © SealTab Contributors

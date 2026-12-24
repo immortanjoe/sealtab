@@ -1,0 +1,5 @@
+.DS_Store
+mihomo/config.yaml
+*.local.yaml
+profile/
+dist/
