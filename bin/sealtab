@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+VERSION="0.1.0"
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+COMPOSE_FILE="${ROOT_DIR}/templates/docker-compose.yml"
+EXAMPLE_CONFIG="${ROOT_DIR}/templates/mihomo.example.yaml"
+
+SEALTAB_HOME="${SEALTAB_HOME:-${HOME}/.sealtab}"
+SEALTAB_PORT="${SEALTAB_PORT:-3000}"
+SEALTAB_TZ="${SEALTAB_TZ:-Asia/Shanghai}"
+export SEALTAB_HOME SEALTAB_PORT SEALTAB_TZ
+
+CONFIG_FILE="${SEALTAB_HOME}/mihomo/config.yaml"
+PROFILE_DIR="${SEALTAB_HOME}/profile"
+
+usage() {
+  cat <<EOF
+SealTab v${VERSION} - Featherweight, fail-closed containerized Chromium routed via Mihomo TUN
+
+Usage:
+  sealtab <command>
+
+Commands:
+  init      Initialize ~/.sealtab config directory and example Mihomo config
+  up        Start the proxy and isolated Chromium containers
+  down      Stop and remove containers (preserves config and profile)
+  open      Open the isolated browser in your default host browser
+  check     Verify container egress IP and proxy isolation
+  status    Show container status
+  logs      Follow container logs (optional service name: mihomo | chromium)
+  wipe      Stop containers and delete browser profile (cookies, history, cache)
+  version   Print SealTab version
+  help      Show this help message
+EOF
+}
+
+require_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Error: docker not found. Install OrbStack (brew install --cask orbstack) or Docker first." >&2
+    exit 1
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "Error: Docker daemon is not running. Start OrbStack or Docker and retry." >&2
+    exit 1
+  fi
+}
+
+dc() {
+  docker compose -p sealtab -f "${COMPOSE_FILE}" "$@"
+}
+
+cmd_init() {
+  mkdir -p "${SEALTAB_HOME}/mihomo" "${PROFILE_DIR}"
+  if [[ -f "${CONFIG_FILE}" ]]; then
+    echo "Config already exists: ${CONFIG_FILE}"
+  else
+    cp "${EXAMPLE_CONFIG}" "${CONFIG_FILE}"
+    chmod 600 "${CONFIG_FILE}"
+    echo "Created config template: ${CONFIG_FILE}"
+    echo "Edit it with your proxy node before running: sealtab up"
+  fi
+}
+
+cmd_up() {
+  require_docker
+  if [[ ! -f "${CONFIG_FILE}" ]]; then
+    echo "Config not found. Run 'sealtab init' first." >&2
+    exit 1
+  fi
+  if grep -q "your-server.example.com" "${CONFIG_FILE}"; then
+    echo "Warning: ${CONFIG_FILE} still contains placeholder node settings." >&2
+    echo "Update your proxy credentials before expecting outbound connectivity." >&2
+  fi
+  mkdir -p "${PROFILE_DIR}"
+  dc up -d
+  echo "SealTab is running at http://127.0.0.1:${SEALTAB_PORT}"
+}
+
+cmd_down() {
+  require_docker
+  dc down
+}
+
+cmd_open() {
+  local url="http://127.0.0.1:${SEALTAB_PORT}"
+  if command -v open >/dev/null 2>&1; then
+    open "${url}"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${url}"
+  else
+    echo "Open in your browser: ${url}"
+  fi
+}
+
+cmd_check() {
+  require_docker
+  echo "Checking container egress IP via https://ip.sb ..."
+  if ip="$(docker exec sealtab-chromium curl -fsS --max-time 8 https://ip.sb 2>/dev/null)"; then
+    echo "Container egress IP: ${ip}"
+  else
+    echo "Failed to reach external network (fail-closed working or proxy node unreachable)." >&2
+    exit 1
+  fi
+}
+
+cmd_status() {
+  require_docker
+  dc ps
+}
+
+cmd_logs() {
+  require_docker
+  dc logs -f "$@"
+}
+
+cmd_wipe() {
+  require_docker
+  dc down || true
+  rm -rf "${PROFILE_DIR}"
+  mkdir -p "${PROFILE_DIR}"
+  echo "Browser profile wiped: ${PROFILE_DIR}"
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+
+  case "${cmd}" in
+    init)    cmd_init ;;
+    up)      cmd_up ;;
+    down)    cmd_down ;;
+    open)    cmd_open ;;
+    check)   cmd_check ;;
+    status)  cmd_status ;;
+    logs)    cmd_logs "$@" ;;
+    wipe)    cmd_wipe ;;
+    version) echo "sealtab v${VERSION}" ;;
+    help|-h|--help) usage ;;
+    *)
+      echo "Unknown command: ${cmd}" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"
