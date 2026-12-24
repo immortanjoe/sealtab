@@ -29,6 +29,8 @@ services:
       - PUID=1000
       - PGID=1000
       - TZ=${SEALTAB_TZ:-Asia/Shanghai}
+      - SELKIES_ENABLE_CLIPBOARD=${SEALTAB_CLIPBOARD:-true}
+      - SELKIES_ENABLE_SHARING=false
     volumes:
       - "${SEALTAB_HOME}/profile:/config"
       - "${SEALTAB_HOME}/shared:/config/Downloads"
