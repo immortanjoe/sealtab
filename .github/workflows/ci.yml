@@ -1,1 +1,41 @@
+name: CI
 
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  lint-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run ShellCheck on CLI
+        run: shellcheck -S warning bin/sealtab
+
+      - name: Validate YAML files
+        run: |
+          python3 -c "import yaml" 2>/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-yaml)
+          python3 - <<'PY'
+          import glob, yaml
+          files = glob.glob("templates/*.yaml") + glob.glob("templates/*.yml") + glob.glob(".github/workflows/*.yml")
+          for path in files:
+              with open(path, "r", encoding="utf-8") as f:
+                  yaml.safe_load(f)
+              print(f"OK: {path}")
+          PY
+
+      - name: Validate Docker Compose schema
+        env:
+          SEALTAB_HOME: /tmp/sealtab-ci
+          SEALTAB_PORT: "3000"
+          SEALTAB_TZ: Asia/Shanghai
+        run: docker compose -f templates/docker-compose.yml config --quiet
+
+      - name: Smoke test CLI help and version
+        run: |
+          chmod +x bin/sealtab
+          ./bin/sealtab version
+          ./bin/sealtab help >/dev/null
