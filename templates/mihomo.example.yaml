@@ -3,11 +3,18 @@ log-level: info
 ipv6: false
 allow-lan: false
 mixed-port: 7890
+external-controller: 0.0.0.0:9090
+external-ui: /tmp/mihomo-ui
+external-ui-url: "https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip"
 
 dns:
   enable: true
   ipv6: false
   enhanced-mode: fake-ip
+  # Bootstrap DNS used to resolve proxy node domains before tunnel establishment
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
   nameserver:
     - https://1.1.1.1/dns-query
     - https://8.8.8.8/dns-query
@@ -18,14 +25,14 @@ tun:
   auto-route: true
   auto-detect-interface: true
   strict-route: true
-  # Exclude Docker / private subnets so host-to-container KasmVNC traffic is never hijacked
+  # Exclude Docker / private subnets so host-to-container Web UI traffic is never hijacked
   route-exclude-address:
     - 172.16.0.0/12
     - 192.168.0.0/16
     - 10.0.0.0/8
 
 proxies:
-  # Replace with your own proxy node (ss / vless / trojan / hysteria2 / wireguard, etc.)
+  # Replace with your own proxy node (compatible with Clash Verge / Mihomo configs)
   - name: "ProxyNode"
     type: ss
     server: your-server.example.com
