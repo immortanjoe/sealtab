@@ -29,5 +29,6 @@ services:
       - TZ=${SEALTAB_TZ:-Asia/Shanghai}
     volumes:
       - "${SEALTAB_HOME}/profile:/config"
+      - "${SEALTAB_HOME}/shared:/config/Downloads"
     shm_size: "1gb"
     restart: unless-stopped
