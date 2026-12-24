@@ -1,0 +1,38 @@
+mode: rule
+log-level: info
+ipv6: false
+allow-lan: false
+mixed-port: 7890
+
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  nameserver:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+
+tun:
+  enable: true
+  stack: system
+  auto-route: true
+  auto-detect-interface: true
+  strict-route: true
+  # Exclude Docker / private subnets so host-to-container KasmVNC traffic is never hijacked
+  route-exclude-address:
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+
+proxies:
+  # Replace with your own proxy node (ss / vless / trojan / hysteria2 / wireguard, etc.)
+  - name: "ProxyNode"
+    type: ss
+    server: your-server.example.com
+    port: 443
+    cipher: aes-256-gcm
+    password: "replace-with-your-password"
+
+rules:
+  # Fail-closed: all traffic routes through ProxyNode with NO DIRECT fallback
+  - MATCH,ProxyNode
