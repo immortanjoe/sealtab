@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/immortanjoe/sealtab/actions/workflows/ci.yml/badge.svg)](https://github.com/immortanjoe/sealtab/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/immortanjoe/sealtab)](https://github.com/immortanjoe/sealtab/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -15,7 +15,7 @@
 - **极致轻量**：依托 OrbStack 原生 Apple Virtualization 微虚拟机，按需占用内存，停止后近乎零消耗。
 - **断网保护（Fail-Closed）**：浏览器容器通过 `network_mode: service:mihomo` 完全绑定到代理容器网卡，规则中不设 `DIRECT` 兜底；代理节点断开或容器停止时立即断网，绝不回退到宿主机直连。
 - **防 DNS / IPv6 泄露**：容器层直接禁用 IPv6，DNS 经由 Mihomo Fake-IP + DoH 走代理隧道解析。
-- **低宿主机痕迹**：浏览器进程、Cookie、历史记录和插件均封闭在容器内，支持 `sealtab wipe` 一键彻底清空。
+- **低宿主机痕迹**：浏览器进程、Cookie、历史记录和插件均封闭在容器内，支持 `sealtab wipe` 一键彻底清空，同时保留独立文件交换目录。
 
 ## 环境要求
 
@@ -51,24 +51,32 @@
    sealtab open
    ```
 
+## 文件上传与下载
+
+SealTab 将宿主机的 `~/.sealtab/shared` 独立挂载为容器内的 `/config/Downloads`：
+
+- **下载文件**：容器内 Chromium 下载的文件会直接落到 macOS 宿主机的 `~/.sealtab/shared` 目录。
+- **上传文件**：将宿主机文件放入 `~/.sealtab/shared`，在容器内 Chromium 的文件选择弹窗中选择 `/config/Downloads` 下的对应文件即可上传。
+- **独立防误删**：执行 `sealtab wipe` 只会清空 `~/.sealtab/profile`（Cookie、历史、缓存），不会删除 `~/.sealtab/shared` 中的文件。
+
 ## 常用命令
 
 | 命令 | 说明 |
 | :--- | :--- |
 | `sealtab init` | 初始化 `~/.sealtab` 目录并生成 Fail-Closed 代理模板 |
 | `sealtab up` | 启动 Mihomo 代理容器与隔离 Chromium 容器 |
-| `sealtab down` | 停止并移除容器（保留配置与浏览器数据） |
+| `sealtab down` | 停止并移除容器（保留配置、浏览器数据与共享文件） |
 | `sealtab open` | 在宿主机浏览器中打开 `http://127.0.0.1:3000` |
 | `sealtab check` | 从容器内部检测出口 IP，验证代理是否生效 |
 | `sealtab status` | 查看容器运行状态 |
 | `sealtab logs [service]` | 查看 `mihomo` 或 `chromium` 实时日志 |
-| `sealtab wipe` | 停止容器并清空浏览器 Profile（Cookie、历史与缓存） |
+| `sealtab wipe` | 停止容器并清空浏览器 Profile（保留 `~/.sealtab/shared` 共享文件） |
 
 ### 环境变量
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `SEALTAB_HOME` | `~/.sealtab` | 存放代理配置与浏览器 Profile 的目录 |
+| `SEALTAB_HOME` | `~/.sealtab` | 存放代理配置、浏览器 Profile 与 `shared/` 共享目录的根路径 |
 | `SEALTAB_PORT` | `3000` | 本地 KasmVNC 访问端口 |
 | `SEALTAB_TZ` | `Asia/Shanghai` | 容器时区 |
 
@@ -76,6 +84,6 @@
 
 SealTab 可以隔离浏览器进程、本地浏览数据以及真实出站网络流量，但**任何本地容器或虚拟机都无法屏蔽宿主机层面的截屏/录屏、键盘记录器或内核级安全审计**——画面渲染和键鼠输入依然必须经过宿主机操作系统。
 
-## 开源协议
+## 许可协议
 
-MIT © SealTab Contributors
+MITNC-1.0 (MIT + NO CLAUDE) © SealTab Contributors — 详见 [LICENSE](LICENSE)。

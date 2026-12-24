@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/immortanjoe/sealtab/actions/workflows/ci.yml/badge.svg)](https://github.com/immortanjoe/sealtab/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/immortanjoe/sealtab)](https://github.com/immortanjoe/sealtab/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -15,7 +15,7 @@ It isolates your browsing session inside a minimal Linux container and forces al
 - **Featherweight**: Runs on OrbStack's native Apple Virtualization micro-VM with near-zero idle overhead.
 - **Fail-Closed Proxy Isolation**: Chromium shares the network namespace (`network_mode: service:mihomo`) of a Mihomo TUN container with no `DIRECT` fallback. If the proxy stops or drops, traffic halts immediately instead of leaking to the host network.
 - **IPv6 & DNS Leak Protection**: Disables IPv6 at the container sysctl level and resolves DNS inside the tunnel via Fake-IP + DoH.
-- **Minimal Host Footprint**: Browser cookies, extensions, history, and processes stay confined to the container. Wipe everything in one command with `sealtab wipe`.
+- **Minimal Host Footprint**: Browser cookies, extensions, history, and processes stay confined to the container. Wipe everything in one command with `sealtab wipe` while keeping your shared download/upload folder intact.
 
 ## Prerequisites
 
@@ -51,24 +51,32 @@ It isolates your browsing session inside a minimal Linux container and forces al
    sealtab open
    ```
 
+## File Transfer
+
+SealTab mounts `~/.sealtab/shared` on your host directly to `/config/Downloads` inside the Chromium container:
+
+- **Download**: Files downloaded in Chromium are saved directly to `~/.sealtab/shared` on macOS.
+- **Upload**: Copy any file into `~/.sealtab/shared` on macOS, then pick it from `/config/Downloads` in Chromium's file upload dialog.
+- **Safe Wipe**: Running `sealtab wipe` clears `~/.sealtab/profile` (cookies, history, cache) without touching `~/.sealtab/shared`.
+
 ## CLI Reference
 
 | Command | Description |
 | :--- | :--- |
 | `sealtab init` | Create `~/.sealtab` and copy the fail-closed Mihomo template |
 | `sealtab up` | Start Mihomo proxy and Chromium containers |
-| `sealtab down` | Stop and remove containers (keeps config and profile) |
+| `sealtab down` | Stop and remove containers (keeps config, profile, and shared files) |
 | `sealtab open` | Open `http://127.0.0.1:3000` in your host browser |
 | `sealtab check` | Query egress IP from inside the Chromium container |
 | `sealtab status` | Show container health and status |
 | `sealtab logs [service]` | Stream logs from `mihomo` or `chromium` |
-| `sealtab wipe` | Stop containers and erase all browser profile data |
+| `sealtab wipe` | Stop containers and erase browser profile (preserves `~/.sealtab/shared`) |
 
 ### Environment Variables
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `SEALTAB_HOME` | `~/.sealtab` | Directory storing Mihomo config and browser profile |
+| `SEALTAB_HOME` | `~/.sealtab` | Directory storing Mihomo config, browser profile, and `shared/` exchange folder |
 | `SEALTAB_PORT` | `3000` | Localhost port for KasmVNC browser access |
 | `SEALTAB_TZ` | `Asia/Shanghai` | Container timezone |
 
@@ -78,4 +86,4 @@ SealTab isolates browser processes, cookies/storage, and network traffic from th
 
 ## License
 
-MIT © SealTab Contributors
+MITNC-1.0 (MIT + NO CLAUDE) © SealTab Contributors — see [LICENSE](LICENSE).
