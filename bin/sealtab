@@ -15,6 +15,7 @@ export SEALTAB_HOME SEALTAB_PORT SEALTAB_TZ
 
 CONFIG_FILE="${SEALTAB_HOME}/mihomo/config.yaml"
 PROFILE_DIR="${SEALTAB_HOME}/profile"
+SHARED_DIR="${SEALTAB_HOME}/shared"
 
 usage() {
   cat <<EOF
@@ -26,12 +27,12 @@ Usage:
 Commands:
   init      Initialize ~/.sealtab config directory and example Mihomo config
   up        Start the proxy and isolated Chromium containers
-  down      Stop and remove containers (preserves config and profile)
+  down      Stop and remove containers (preserves config, profile, and shared files)
   open      Open the isolated browser in your default host browser
   check     Verify container egress IP and proxy isolation
   status    Show container status
   logs      Follow container logs (optional service name: mihomo | chromium)
-  wipe      Stop containers and delete browser profile (cookies, history, cache)
+  wipe      Stop containers and delete browser profile (preserves config and shared files)
   version   Print SealTab version
   help      Show this help message
 EOF
@@ -53,7 +54,7 @@ dc() {
 }
 
 cmd_init() {
-  mkdir -p "${SEALTAB_HOME}/mihomo" "${PROFILE_DIR}"
+  mkdir -p "${SEALTAB_HOME}/mihomo" "${PROFILE_DIR}" "${SHARED_DIR}"
   if [[ -f "${CONFIG_FILE}" ]]; then
     echo "Config already exists: ${CONFIG_FILE}"
   else
@@ -74,7 +75,7 @@ cmd_up() {
     echo "Warning: ${CONFIG_FILE} still contains placeholder node settings." >&2
     echo "Update your proxy credentials before expecting outbound connectivity." >&2
   fi
-  mkdir -p "${PROFILE_DIR}"
+  mkdir -p "${PROFILE_DIR}" "${SHARED_DIR}"
   dc up -d
   echo "SealTab is running at http://127.0.0.1:${SEALTAB_PORT}"
 }
@@ -121,7 +122,7 @@ cmd_wipe() {
   dc down || true
   rm -rf "${PROFILE_DIR}"
   mkdir -p "${PROFILE_DIR}"
-  echo "Browser profile wiped: ${PROFILE_DIR}"
+  echo "Browser profile wiped: ${PROFILE_DIR} (shared files preserved in ${SHARED_DIR})"
 }
 
 main() {
