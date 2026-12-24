@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -10,8 +10,10 @@ EXAMPLE_CONFIG="${ROOT_DIR}/templates/mihomo.example.yaml"
 
 SEALTAB_HOME="${SEALTAB_HOME:-${HOME}/.sealtab}"
 SEALTAB_PORT="${SEALTAB_PORT:-3000}"
+SEALTAB_HTTPS_PORT="${SEALTAB_HTTPS_PORT:-3001}"
+SEALTAB_UI_PORT="${SEALTAB_UI_PORT:-9090}"
 SEALTAB_TZ="${SEALTAB_TZ:-Asia/Shanghai}"
-export SEALTAB_HOME SEALTAB_PORT SEALTAB_TZ
+export SEALTAB_HOME SEALTAB_PORT SEALTAB_HTTPS_PORT SEALTAB_UI_PORT SEALTAB_TZ
 
 CONFIG_FILE="${SEALTAB_HOME}/mihomo/config.yaml"
 PROFILE_DIR="${SEALTAB_HOME}/profile"
@@ -29,6 +31,7 @@ Commands:
   up        Start the proxy and isolated Chromium containers
   down      Stop and remove containers (preserves config, profile, and shared files)
   open      Open the isolated browser in your default host browser
+  ui        Open the Mihomo proxy dashboard in your default host browser
   check     Verify container egress IP and proxy isolation
   status    Show container status
   logs      Follow container logs (optional service name: mihomo | chromium)
@@ -51,6 +54,17 @@ require_docker() {
 
 dc() {
   docker compose -p sealtab -f "${COMPOSE_FILE}" "$@"
+}
+
+open_url() {
+  local url="$1"
+  if command -v open >/dev/null 2>&1; then
+    open "${url}"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "${url}"
+  else
+    echo "Open in your browser: ${url}"
+  fi
 }
 
 cmd_init() {
@@ -77,7 +91,8 @@ cmd_up() {
   fi
   mkdir -p "${PROFILE_DIR}" "${SHARED_DIR}"
   dc up -d
-  echo "SealTab is running at http://127.0.0.1:${SEALTAB_PORT}"
+  echo "SealTab browser: http://127.0.0.1:${SEALTAB_PORT} (HTTPS: https://127.0.0.1:${SEALTAB_HTTPS_PORT})"
+  echo "Mihomo Web UI:   http://127.0.0.1:${SEALTAB_UI_PORT}/ui"
 }
 
 cmd_down() {
@@ -86,14 +101,11 @@ cmd_down() {
 }
 
 cmd_open() {
-  local url="http://127.0.0.1:${SEALTAB_PORT}"
-  if command -v open >/dev/null 2>&1; then
-    open "${url}"
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "${url}"
-  else
-    echo "Open in your browser: ${url}"
-  fi
+  open_url "http://127.0.0.1:${SEALTAB_PORT}"
+}
+
+cmd_ui() {
+  open_url "http://127.0.0.1:${SEALTAB_UI_PORT}/ui"
 }
 
 cmd_check() {
@@ -134,6 +146,7 @@ main() {
     up)      cmd_up ;;
     down)    cmd_down ;;
     open)    cmd_open ;;
+    ui)      cmd_ui ;;
     check)   cmd_check ;;
     status)  cmd_status ;;
     logs)    cmd_logs "$@" ;;
