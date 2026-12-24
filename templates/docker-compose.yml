@@ -1,0 +1,33 @@
+services:
+  mihomo:
+    image: ${SEALTAB_MIHOMO_IMAGE:-metacubex/mihomo:latest}
+    container_name: sealtab-proxy
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
+    volumes:
+      - "${SEALTAB_HOME}/mihomo/config.yaml:/root/.config/mihomo/config.yaml:ro"
+    ports:
+      - "127.0.0.1:${SEALTAB_PORT:-3000}:3000"
+    restart: unless-stopped
+
+  chromium:
+    image: ${SEALTAB_CHROMIUM_IMAGE:-lscr.io/linuxserver/chromium:latest}
+    container_name: sealtab-chromium
+    network_mode: "service:mihomo"
+    depends_on:
+      - mihomo
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=${SEALTAB_TZ:-Asia/Shanghai}
+    volumes:
+      - "${SEALTAB_HOME}/profile:/config"
+    shm_size: "1gb"
+    restart: unless-stopped
