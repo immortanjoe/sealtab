@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -13,7 +13,8 @@ SEALTAB_PORT="${SEALTAB_PORT:-3000}"
 SEALTAB_HTTPS_PORT="${SEALTAB_HTTPS_PORT:-3001}"
 SEALTAB_UI_PORT="${SEALTAB_UI_PORT:-9090}"
 SEALTAB_TZ="${SEALTAB_TZ:-Asia/Shanghai}"
-export SEALTAB_HOME SEALTAB_PORT SEALTAB_HTTPS_PORT SEALTAB_UI_PORT SEALTAB_TZ
+SEALTAB_CLIPBOARD="${SEALTAB_CLIPBOARD:-true}"
+export SEALTAB_HOME SEALTAB_PORT SEALTAB_HTTPS_PORT SEALTAB_UI_PORT SEALTAB_TZ SEALTAB_CLIPBOARD
 
 CONFIG_FILE="${SEALTAB_HOME}/mihomo/config.yaml"
 PROFILE_DIR="${SEALTAB_HOME}/profile"
@@ -24,20 +25,23 @@ usage() {
 SealTab v${VERSION} - Featherweight, fail-closed containerized Chromium routed via Mihomo TUN
 
 Usage:
-  sealtab <command>
+  sealtab <command> [args]
 
 Commands:
-  init      Initialize ~/.sealtab config directory and example Mihomo config
-  up        Start the proxy and isolated Chromium containers
-  down      Stop and remove containers (preserves config, profile, and shared files)
-  open      Open the isolated browser in your default host browser
-  ui        Open the Mihomo proxy dashboard in your default host browser
-  check     Verify container egress IP and proxy isolation
-  status    Show container status
-  logs      Follow container logs (optional service name: mihomo | chromium)
-  wipe      Stop containers and delete browser profile (preserves config and shared files)
-  version   Print SealTab version
-  help      Show this help message
+  init               Initialize ~/.sealtab config directory and example Mihomo config
+  up                 Start the proxy and isolated Chromium containers
+  down               Stop and remove containers and clear container clipboard
+  open               Open the isolated browser in your default host browser
+  ui                 Open the Mihomo proxy dashboard in your default host browser
+  check              Verify container egress IP and proxy isolation
+  watch [seconds]    Monitor container egress IP continuously and alert on drops/changes (default: 15s)
+  audit              Stream macOS ScreenCapture & pasteboard TCC log events (read-only)
+  clip <subcmd>      Clipboard protection: push | pull | clear | mark | guard [seconds]
+  status             Show container status and resource usage
+  logs [service]     Follow container logs (optional service name: mihomo | chromium)
+  wipe               Stop containers, clear container clipboard, and delete browser profile
+  version            Print SealTab version
+  help               Show this help message
 EOF
 }
 
@@ -64,6 +68,28 @@ open_url() {
     xdg-open "${url}"
   else
     echo "Open in your browser: ${url}"
+  fi
+}
+
+notify() {
+  local title="$1"
+  local message="$2"
+  if command -v osascript >/dev/null 2>&1; then
+    osascript -e "display notification \"${message//\"/\\\"}\" with title \"${title//\"/\\\"}\"" >/dev/null 2>&1 || true
+  fi
+}
+
+clear_container_clipboard() {
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "sealtab-chromium"; then
+    docker exec sealtab-chromium sh -c 'printf "" | DISPLAY=${DISPLAY:-:1} xclip -selection clipboard 2>/dev/null || printf "" | DISPLAY=${DISPLAY:-:1} xsel --clipboard --input 2>/dev/null || true' >/dev/null 2>&1 || true
+  fi
+}
+
+clear_host_clipboard() {
+  if command -v pbcopy >/dev/null 2>&1; then
+    printf '' | pbcopy
+  elif command -v xclip >/dev/null 2>&1; then
+    printf '' | xclip -selection clipboard
   fi
 }
 
@@ -97,6 +123,7 @@ cmd_up() {
 
 cmd_down() {
   require_docker
+  clear_container_clipboard
   dc down
 }
 
@@ -119,9 +146,134 @@ cmd_check() {
   fi
 }
 
+cmd_watch() {
+  require_docker
+  local interval="${1:-15}"
+  local last_ip=""
+  echo "Watching container egress IP every ${interval}s (Ctrl+C to stop)..."
+  while true; do
+    local ts
+    ts="$(date '+%H:%M:%S')"
+    if ip="$(docker exec sealtab-chromium curl -fsS --max-time 8 https://ip.sb 2>/dev/null | tr -d '[:space:]')"; then
+      if [[ -n "${last_ip}" && "${ip}" != "${last_ip}" ]]; then
+        echo "[${ts}] ALERT: Egress IP changed (${last_ip} -> ${ip})"
+        notify "SealTab Egress Alert" "IP changed: ${last_ip} -> ${ip}"
+      else
+        echo "[${ts}] OK: ${ip}"
+      fi
+      last_ip="${ip}"
+    else
+      echo "[${ts}] ALERT: Container unreachable (fail-closed active or proxy down)" >&2
+      notify "SealTab Egress Alert" "Proxy disconnected (fail-closed active)"
+    fi
+    sleep "${interval}"
+  done
+}
+
+cmd_audit() {
+  if ! command -v log >/dev/null 2>&1; then
+    echo "Error: 'sealtab audit' requires macOS unified logging ('log stream')." >&2
+    exit 1
+  fi
+  echo "Monitoring macOS TCC ScreenCapture & pasteboard events (read-only, Ctrl+C to stop)..."
+  echo "Note: Alerts appear in this terminal and as macOS notifications; this does not block OS capture."
+  log stream --style compact --info --predicate '(subsystem == "com.apple.TCC" AND composedMessage CONTAINS "ScreenCapture") OR subsystem == "com.apple.pasteboard"' | while IFS= read -r line; do
+    printf '%s\n' "${line}"
+    if [[ "${line}" == *"ScreenCapture"* ]]; then
+      notify "SealTab ScreenCapture Notice" "macOS logged a ScreenCapture TCC event"
+    fi
+  done
+}
+
+cmd_clip() {
+  local subcmd="${1:-help}"
+  shift || true
+  case "${subcmd}" in
+    push)
+      require_docker
+      docker exec -i sealtab-chromium sh -c 'DISPLAY=${DISPLAY:-:1} xclip -selection clipboard 2>/dev/null || DISPLAY=${DISPLAY:-:1} xsel --clipboard --input'
+      echo "Injected stdin directly into container clipboard (bypassed host clipboard)."
+      ;;
+    pull)
+      require_docker
+      docker exec sealtab-chromium sh -c 'DISPLAY=${DISPLAY:-:1} xclip -selection clipboard -o 2>/dev/null || DISPLAY=${DISPLAY:-:1} xsel --clipboard --output'
+      ;;
+    clear)
+      if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+        clear_container_clipboard
+      fi
+      clear_host_clipboard
+      echo "Cleared host and container clipboards."
+      ;;
+    mark)
+      if ! command -v osascript >/dev/null 2>&1; then
+        echo "Error: 'sealtab clip mark' requires macOS osascript." >&2
+        exit 1
+      fi
+      local secret_text
+      secret_text="$(cat)"
+      osascript - "${secret_text}" <<'APPLESCRIPT'
+use framework "AppKit"
+on run argv
+  set pb to current application's NSPasteboard's generalPasteboard()
+  pb's clearContents()
+  pb's setString:"" forType:"org.nspasteboard.ConcealedType"
+  pb's setString:"" forType:"org.nspasteboard.TransientType"
+  pb's setString:(item 1 of argv) forType:(current application's NSPasteboardTypeString)
+end run
+APPLESCRIPT
+      echo "Copied to macOS clipboard with ConcealedType + TransientType markers."
+      ;;
+    guard)
+      local ttl="${1:-15}"
+      if ! command -v pbpaste >/dev/null 2>&1; then
+        echo "Error: 'sealtab clip guard' requires macOS pbpaste/pbcopy." >&2
+        exit 1
+      fi
+      echo "Clipboard guard running (auto-clearing unchanged host clipboard after ${ttl}s, Ctrl+C to stop)..."
+      local last_hash=""
+      local changed_at=0
+      while true; do
+        local current_hash
+        current_hash="$(pbpaste 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+        local empty_hash="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        local now
+        now="$(date +%s)"
+        if [[ "${current_hash}" == "${empty_hash}" ]]; then
+          last_hash=""
+          changed_at=0
+        elif [[ "${current_hash}" != "${last_hash}" ]]; then
+          last_hash="${current_hash}"
+          changed_at="${now}"
+        elif (( changed_at > 0 && now - changed_at >= ttl )); then
+          clear_host_clipboard
+          echo "[$(date '+%H:%M:%S')] Cleared host clipboard after ${ttl}s TTL."
+          last_hash=""
+          changed_at=0
+        fi
+        sleep 2
+      done
+      ;;
+    *)
+      cat <<EOF
+Usage: sealtab clip <subcommand>
+
+Subcommands:
+  push            Pipe stdin directly into container clipboard (bypasses host NSPasteboard)
+  pull            Print container clipboard to stdout (does not touch host clipboard)
+  clear           Clear both host and container clipboards immediately
+  mark            Copy stdin to macOS clipboard with ConcealedType + TransientType flags
+  guard [seconds] Auto-clear host clipboard after TTL seconds of inactivity (default: 15)
+EOF
+      ;;
+  esac
+}
+
 cmd_status() {
   require_docker
   dc ps
+  echo ""
+  docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.NetIO}}" sealtab-proxy sealtab-chromium 2>/dev/null || true
 }
 
 cmd_logs() {
@@ -131,6 +283,7 @@ cmd_logs() {
 
 cmd_wipe() {
   require_docker
+  clear_container_clipboard
   dc down || true
   rm -rf "${PROFILE_DIR}"
   mkdir -p "${PROFILE_DIR}"
@@ -148,6 +301,9 @@ main() {
     open)    cmd_open ;;
     ui)      cmd_ui ;;
     check)   cmd_check ;;
+    watch)   cmd_watch "$@" ;;
+    audit)   cmd_audit ;;
+    clip)    cmd_clip "$@" ;;
     status)  cmd_status ;;
     logs)    cmd_logs "$@" ;;
     wipe)    cmd_wipe ;;
