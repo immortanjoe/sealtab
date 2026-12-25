@@ -8,6 +8,7 @@ import Carbon.HIToolbox
 ///   - Lives in the macOS Menu Bar (no Dock icon) with live dropdown status:
 ///       * Private clipboard RAM buffer & live TTL countdown
 ///       * Container & egress IP health check (periodic + manual refresh)
+///       * Live Mihomo proxy node selector submenu (switch imported Clash nodes in 1 click)
 ///       * Read-only macOS TCC ScreenCapture log monitor with alert indicator
 ///       * One-click actions: Open Browser, Open Mihomo UI, Clear Clipboards, Ack Alerts
 ///   - Private in-memory clipboard (bypasses NSPasteboard completely):
@@ -31,6 +32,12 @@ private struct Config {
     static let uiPort = ProcessInfo.processInfo.environment["SEALTAB_UI_PORT"] ?? "9090"
     static let ttlSeconds = max(1.0, TimeInterval(ProcessInfo.processInfo.environment["SEALCLIP_TTL"] ?? "30") ?? 30)
     static let checkInterval = max(5.0, TimeInterval(ProcessInfo.processInfo.environment["SEALCLIP_CHECK_INTERVAL"] ?? "30") ?? 30)
+}
+
+private struct ProxyGroupInfo {
+    let groupName: String
+    let currentNode: String
+    let nodes: [String]
 }
 
 private final class PrivateBuffer {
@@ -203,6 +210,67 @@ private func queryContainerEgressIP() -> (running: Bool, ip: String?) {
     }
 }
 
+private func fetchProxyGroupInfo(completion: @escaping (ProxyGroupInfo?) -> Void) {
+    guard let url = URL(string: "http://127.0.0.1:\(Config.uiPort)/proxies") else {
+        completion(nil)
+        return
+    }
+    var req = URLRequest(url: url)
+    req.timeoutInterval = 4.0
+    URLSession.shared.dataTask(with: req) { data, _, _ in
+        guard let data = data,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let proxies = root["proxies"] as? [String: Any] else {
+            completion(nil)
+            return
+        }
+
+        func parseGroup(name: String, obj: [String: Any]) -> ProxyGroupInfo? {
+            guard let type = obj["type"] as? String, type == "Selector",
+                  let all = obj["all"] as? [String], !all.isEmpty else {
+                return nil
+            }
+            let now = (obj["now"] as? String) ?? all[0]
+            return ProxyGroupInfo(groupName: name, currentNode: now, nodes: all)
+        }
+
+        if let sealTab = proxies["SealTab"] as? [String: Any],
+           let info = parseGroup(name: "SealTab", obj: sealTab) {
+            completion(info)
+            return
+        }
+
+        for key in proxies.keys.sorted() {
+            if key == "GLOBAL" { continue }
+            if let obj = proxies[key] as? [String: Any],
+               let info = parseGroup(name: key, obj: obj) {
+                completion(info)
+                return
+            }
+        }
+        completion(nil)
+    }.resume()
+}
+
+private func switchProxyNode(group: String, node: String, completion: @escaping (Bool) -> Void) {
+    let encodedGroup = group.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? group
+    guard let url = URL(string: "http://127.0.0.1:\(Config.uiPort)/proxies/\(encodedGroup)"),
+          let body = try? JSONSerialization.data(withJSONObject: ["name": node]) else {
+        completion(false)
+        return
+    }
+    var req = URLRequest(url: url)
+    req.httpMethod = "PUT"
+    req.timeoutInterval = 4.0
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = body
+
+    URLSession.shared.dataTask(with: req) { _, resp, _ in
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        completion(code >= 200 && code < 300)
+    }.resume()
+}
+
 private func readFocusedSelectedText() -> String? {
     let systemWide = AXUIElementCreateSystemWide()
     var focusedObj: CFTypeRef?
@@ -307,12 +375,15 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     // Menu items updated dynamically
     private var clipStatusItem: NSMenuItem!
     private var egressStatusItem: NSMenuItem!
+    private var proxyStatusItem: NSMenuItem!
+    private var proxyNodesMenu: NSMenu!
     private var auditStatusItem: NSMenuItem!
     private var auditHistoryMenu: NSMenu!
 
     // Live state
     private var lastEgressIP: String?
     private var egressStateText = "Egress: Checking..."
+    private var proxyGroupInfo: ProxyGroupInfo?
     private var hasEgressAlert = false
     private var hasAuditAlert = false
     private var auditEventCount = 0
@@ -374,6 +445,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         egressStatusItem.isEnabled = false
         menu.addItem(egressStatusItem)
 
+        proxyStatusItem = NSMenuItem(title: "Proxy Node: Loading...", action: nil, keyEquivalent: "")
+        proxyNodesMenu = NSMenu()
+        let emptyProxy = NSMenuItem(title: "No selector group available (run sealtab sync-clash)", action: nil, keyEquivalent: "")
+        emptyProxy.isEnabled = false
+        proxyNodesMenu.addItem(emptyProxy)
+        proxyStatusItem.submenu = proxyNodesMenu
+        menu.addItem(proxyStatusItem)
+
         auditStatusItem = NSMenuItem(title: "ScreenCapture: Monitoring (0 events)", action: nil, keyEquivalent: "")
         auditHistoryMenu = NSMenu()
         let emptyHistory = NSMenuItem(title: "No ScreenCapture events recorded", action: nil, keyEquivalent: "")
@@ -404,7 +483,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         openUI.target = self
         menu.addItem(openUI)
 
-        let checkNow = NSMenuItem(title: "Check Egress IP Now", action: #selector(onCheckEgress), keyEquivalent: "")
+        let checkNow = NSMenuItem(title: "Check Egress IP & Nodes Now", action: #selector(onCheckEgress), keyEquivalent: "")
         checkNow.target = self
         menu.addItem(checkNow)
 
@@ -519,7 +598,38 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func refreshProxyNodes() {
+        fetchProxyGroupInfo { [weak self] info in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.proxyGroupInfo = info
+                self.rebuildProxyNodesMenu()
+            }
+        }
+    }
+
+    private func rebuildProxyNodesMenu() {
+        proxyNodesMenu.removeAllItems()
+        guard let info = proxyGroupInfo else {
+            proxyStatusItem.title = "Proxy Node: Unavailable"
+            let item = NSMenuItem(title: "Start SealTab & run sealtab sync-clash", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            proxyNodesMenu.addItem(item)
+            return
+        }
+
+        proxyStatusItem.title = "Proxy Node: \(info.currentNode)"
+        for node in info.nodes.prefix(60) {
+            let item = NSMenuItem(title: node, action: #selector(onSelectProxyNode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = node
+            item.state = (node == info.currentNode) ? .on : .off
+            proxyNodesMenu.addItem(item)
+        }
+    }
+
     private func checkEgressNow() {
+        refreshProxyNodes()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let result = queryContainerEgressIP()
             DispatchQueue.main.async {
@@ -596,6 +706,32 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             button.title = titleSuffix
         } else {
             button.title = "SealTab\(titleSuffix)"
+        }
+    }
+
+    @objc private func onSelectProxyNode(_ sender: NSMenuItem) {
+        guard let node = sender.representedObject as? String,
+              let group = proxyGroupInfo?.groupName else {
+            return
+        }
+        switchProxyNode(group: group, node: node) { [weak self] ok in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if ok {
+                    NSSound(named: .init("Pop"))?.play()
+                    if let cur = self.proxyGroupInfo {
+                        self.proxyGroupInfo = ProxyGroupInfo(groupName: cur.groupName, currentNode: node, nodes: cur.nodes)
+                        self.rebuildProxyNodesMenu()
+                    }
+                    self.egressStateText = "Egress: Switching to \(node)..."
+                    self.refreshUI()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                        self?.checkEgressNow()
+                    }
+                } else {
+                    NSSound.beep()
+                }
+            }
         }
     }
 
