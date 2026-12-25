@@ -11,6 +11,7 @@ services:
       - net.ipv6.conf.default.disable_ipv6=1
     volumes:
       - "${SEALTAB_HOME}/mihomo/config.yaml:/root/.config/mihomo/config.yaml:ro"
+      - "${SEALTAB_HOME}/mihomo/ui:/root/.config/mihomo/ui"
     ports:
       - "127.0.0.1:${SEALTAB_PORT:-3000}:3000"
       - "127.0.0.1:${SEALTAB_HTTPS_PORT:-3001}:3001"
