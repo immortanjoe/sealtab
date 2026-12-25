@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.3.2"
+VERSION="0.4.0"
 
 SOURCE="${BASH_SOURCE[0]}"
 while [[ -L "${SOURCE}" ]]; do
@@ -23,6 +23,7 @@ SEALTAB_CLIPBOARD="${SEALTAB_CLIPBOARD:-true}"
 export SEALTAB_HOME SEALTAB_PORT SEALTAB_HTTPS_PORT SEALTAB_UI_PORT SEALTAB_TZ SEALTAB_CLIPBOARD
 
 CONFIG_FILE="${SEALTAB_HOME}/mihomo/config.yaml"
+UI_DIR="${SEALTAB_HOME}/mihomo/ui"
 PROFILE_DIR="${SEALTAB_HOME}/profile"
 SHARED_DIR="${SEALTAB_HOME}/shared"
 
@@ -34,7 +35,8 @@ Usage:
   sealtab <command> [args]
 
 Commands:
-  init               Initialize ~/.sealtab config directory and example Mihomo config
+  init               Initialize ~/.sealtab, pre-download MetacubeXD UI, and auto-import local Clash nodes
+  sync-clash [file]  Import or refresh proxy nodes from local Clash / Clash Verge / Mihomo config
   up                 Start the proxy and isolated Chromium containers
   down               Stop and remove containers and clear container clipboard
   open               Open the isolated browser in your default host browser
@@ -99,15 +101,298 @@ clear_host_clipboard() {
   fi
 }
 
+install_ui() {
+  mkdir -p "${UI_DIR}"
+  if [[ -f "${UI_DIR}/index.html" ]]; then
+    echo "Mihomo Web UI already present: ${UI_DIR}"
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+    echo "Warning: curl or unzip not found; skipping host Web UI pre-download." >&2
+    return 0
+  fi
+
+  local ui_url="${SEALTAB_UI_URL:-}"
+  if [[ -z "${ui_url}" ]]; then
+    ui_url="$(awk -F'"' '/^external-ui-url:/ {print $2; exit}' "${EXAMPLE_CONFIG}")"
+  fi
+  if [[ -z "${ui_url}" ]]; then
+    return 0
+  fi
+
+  local tmp_dir=""
+  tmp_dir="$(mktemp -d)"
+  echo "Downloading MetacubeXD Web UI to ${UI_DIR} ..."
+  if curl -fsSL --connect-timeout 10 --max-time 60 "${ui_url}" -o "${tmp_dir}/ui.zip" \
+    && unzip -q "${tmp_dir}/ui.zip" -d "${tmp_dir}/extracted"; then
+    local index_file=""
+    index_file="$(find "${tmp_dir}/extracted" -maxdepth 2 -name "index.html" -print -quit)"
+    if [[ -n "${index_file}" ]]; then
+      local src_dir=""
+      src_dir="$(dirname -- "${index_file}")"
+      rm -rf "${UI_DIR:?}"/*
+      cp -R "${src_dir}/." "${UI_DIR}/"
+      echo "Installed MetacubeXD Web UI: ${UI_DIR}"
+      rm -rf "${tmp_dir}"
+      return 0
+    fi
+  fi
+
+  rm -rf "${tmp_dir}"
+  echo "Warning: Could not pre-download MetacubeXD Web UI from host (will retry inside container once proxy is active)." >&2
+  return 0
+}
+
+import_clash_config() {
+  local explicit_path="${1:-}"
+  local out_file="${CONFIG_FILE}"
+
+  if command -v python3 >/dev/null 2>&1 && python3 -c "import yaml" >/dev/null 2>&1; then
+    python3 - "${explicit_path}" "${EXAMPLE_CONFIG}" "${out_file}" <<'PY'
+import glob, os, sys, yaml
+
+explicit, template_path, out_file = sys.argv[1], sys.argv[2], sys.argv[3]
+home = os.path.expanduser("~")
+data_home = os.path.join(home, "Library", "Application Support")
+config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+
+def candidate_paths():
+    if explicit:
+        return [("Specified file", explicit)]
+    raw = [
+        ("Clash Verge Rev", os.path.join(data_home, "io.github.clash-verge-rev.clash-verge-rev", "clash-verge.yaml")),
+        ("Clash Verge Rev (profiles)", os.path.join(data_home, "io.github.clash-verge-rev.clash-verge-rev", "profiles", "*.yaml")),
+        ("Clash Neo", os.path.join(data_home, "io.github.clash-neo", "clash-verge.yaml")),
+        ("Clash Neo (profiles)", os.path.join(data_home, "io.github.clash-neo", "profiles", "*.yaml")),
+        ("Clash Party", os.path.join(data_home, "mihomo-party", "work", "config.yaml")),
+        ("Clash Party", os.path.join(config_home, "mihomo-party", "work", "config.yaml")),
+        ("Clash Nyanpasu", os.path.join(data_home, "Clash Nyanpasu", "config", "clash-verge.yaml")),
+        ("Clash Nyanpasu", os.path.join(config_home, "clash-nyanpasu", "clash-verge.yaml")),
+        ("FlClash", os.path.join(data_home, "com.follow.clash", "config.yaml")),
+        ("Clash Verge", os.path.join(config_home, "clash-verge", "clash-verge.yaml")),
+        ("Clash Verge (profiles)", os.path.join(config_home, "clash-verge", "profiles", "*.yaml")),
+        ("ClashX Meta", os.path.join(config_home, "clash.meta", "*.yaml")),
+        ("Clash / ClashX", os.path.join(config_home, "clash", "*.yaml")),
+        ("Mihomo", os.path.join(config_home, "mihomo", "config.yaml")),
+    ]
+    out = []
+    for label, pattern in raw:
+        if "*" in pattern:
+            matches = sorted(glob.glob(pattern), key=os.path.getmtime, reverse=True)
+            for m in matches:
+                out.append((label, m))
+        elif os.path.isfile(pattern):
+            out.append((label, pattern))
+    return out
+
+def load_valid_proxies(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            doc = yaml.safe_load(f)
+    except Exception:
+        return None, None
+    if not isinstance(doc, dict):
+        return None, None
+    proxies = doc.get("proxies") or []
+    valid = []
+    seen = set()
+    for p in proxies:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name", "")).strip()
+        ptype = str(p.get("type", "")).strip().lower()
+        server = str(p.get("server", "")).strip().lower()
+        if not name or not ptype or name in seen:
+            continue
+        if server in ("127.0.0.1", "localhost", "::1", "your-server.example.com"):
+            continue
+        seen.add(name)
+        valid.append(p)
+    providers = doc.get("proxy-providers")
+    if not isinstance(providers, dict):
+        providers = {}
+    if not valid and not providers:
+        return None, None
+    return valid, providers
+
+chosen = None
+for label, path in candidate_paths():
+    if not os.path.isfile(path):
+        continue
+    proxies, providers = load_valid_proxies(path)
+    if proxies or providers:
+        chosen = (label, path, proxies, providers)
+        break
+
+if not chosen:
+    sys.exit(2)
+
+label, src_path, proxies, providers = chosen
+with open(template_path, "r", encoding="utf-8") as f:
+    cfg = yaml.safe_load(f)
+
+node_names = [str(p["name"]).strip() for p in proxies]
+group = {"name": "SealTab", "type": "select"}
+if node_names:
+    group["proxies"] = node_names
+if providers:
+    group["use"] = list(providers.keys())
+
+cfg["proxies"] = proxies
+cfg["proxy-groups"] = [group]
+cfg["rules"] = ["MATCH,SealTab"]
+if providers:
+    sanitized = {}
+    for k, v in providers.items():
+        if isinstance(v, dict):
+            entry = dict(v)
+            entry["path"] = f"./providers/{k}.yaml"
+            sanitized[k] = entry
+    if sanitized:
+        cfg["proxy-providers"] = sanitized
+
+with open(out_file, "w", encoding="utf-8") as f:
+    yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
+
+print(f"Imported {len(proxies)} proxy node(s) from {label}: {src_path}")
+PY
+  elif command -v ruby >/dev/null 2>&1; then
+    ruby -ryaml -e '
+explicit, template_path, out_file = ARGV[0].to_s, ARGV[1], ARGV[2]
+home = Dir.home
+data_home = File.join(home, "Library", "Application Support")
+config_home = ENV["XDG_CONFIG_HOME"] && !ENV["XDG_CONFIG_HOME"].empty? ? ENV["XDG_CONFIG_HOME"] : File.join(home, ".config")
+
+raw = if !explicit.empty?
+  [["Specified file", explicit]]
+else
+  [
+    ["Clash Verge Rev", File.join(data_home, "io.github.clash-verge-rev.clash-verge-rev", "clash-verge.yaml")],
+    ["Clash Verge Rev (profiles)", File.join(data_home, "io.github.clash-verge-rev.clash-verge-rev", "profiles", "*.yaml")],
+    ["Clash Neo", File.join(data_home, "io.github.clash-neo", "clash-verge.yaml")],
+    ["Clash Neo (profiles)", File.join(data_home, "io.github.clash-neo", "profiles", "*.yaml")],
+    ["Clash Party", File.join(data_home, "mihomo-party", "work", "config.yaml")],
+    ["Clash Party", File.join(config_home, "mihomo-party", "work", "config.yaml")],
+    ["Clash Nyanpasu", File.join(data_home, "Clash Nyanpasu", "config", "clash-verge.yaml")],
+    ["Clash Nyanpasu", File.join(config_home, "clash-nyanpasu", "clash-verge.yaml")],
+    ["FlClash", File.join(data_home, "com.follow.clash", "config.yaml")],
+    ["Clash Verge", File.join(config_home, "clash-verge", "clash-verge.yaml")],
+    ["Clash Verge (profiles)", File.join(config_home, "clash-verge", "profiles", "*.yaml")],
+    ["ClashX Meta", File.join(config_home, "clash.meta", "*.yaml")],
+    ["Clash / ClashX", File.join(config_home, "clash", "*.yaml")],
+    ["Mihomo", File.join(config_home, "mihomo", "config.yaml")],
+  ]
+end
+
+candidates = []
+raw.each do |label, pattern|
+  if pattern.include?("*")
+    Dir.glob(pattern).sort_by { |p| -File.mtime(p).to_f }.each { |m| candidates << [label, m] }
+  elsif File.file?(pattern)
+    candidates << [label, pattern]
+  end
+end
+
+chosen = nil
+candidates.each do |label, path|
+  next unless File.file?(path)
+  begin
+    doc = YAML.safe_load(File.read(path), aliases: true)
+  rescue StandardError
+    next
+  end
+  next unless doc.is_a?(Hash)
+  proxies = (doc["proxies"].is_a?(Array) ? doc["proxies"] : []).each_with_object([]) do |p, acc|
+    next unless p.is_a?(Hash)
+    name = p["name"].to_s.strip
+    ptype = p["type"].to_s.strip.downcase
+    server = p["server"].to_s.strip.downcase
+    next if name.empty? || ptype.empty? || acc.any? { |x| x["name"].to_s.strip == name }
+    next if ["127.0.0.1", "localhost", "::1", "your-server.example.com"].include?(server)
+    acc << p
+  end
+  providers = doc["proxy-providers"].is_a?(Hash) ? doc["proxy-providers"] : {}
+  if !proxies.empty? || !providers.empty?
+    chosen = [label, path, proxies, providers]
+    break
+  end
+end
+
+exit 2 unless chosen
+
+label, src_path, proxies, providers = chosen
+cfg = YAML.safe_load(File.read(template_path), aliases: true)
+node_names = proxies.map { |p| p["name"].to_s.strip }
+group = { "name" => "SealTab", "type" => "select" }
+group["proxies"] = node_names unless node_names.empty?
+group["use"] = providers.keys unless providers.empty?
+
+cfg["proxies"] = proxies
+cfg["proxy-groups"] = [group]
+cfg["rules"] = ["MATCH,SealTab"]
+
+unless providers.empty?
+  sanitized = {}
+  providers.each do |k, v|
+    next unless v.is_a?(Hash)
+    entry = v.dup
+    entry["path"] = "./providers/#{k}.yaml"
+    sanitized[k] = entry
+  end
+  cfg["proxy-providers"] = sanitized unless sanitized.empty?
+end
+
+File.write(out_file, YAML.dump(cfg))
+puts "Imported #{proxies.length} proxy node(s) from #{label}: #{src_path}"
+' "${explicit_path}" "${EXAMPLE_CONFIG}" "${out_file}"
+  else
+    return 3
+  fi
+}
+
 cmd_init() {
-  mkdir -p "${SEALTAB_HOME}/mihomo" "${PROFILE_DIR}" "${SHARED_DIR}"
+  mkdir -p "${SEALTAB_HOME}/mihomo" "${UI_DIR}" "${PROFILE_DIR}" "${SHARED_DIR}"
+  install_ui
   if [[ -f "${CONFIG_FILE}" ]]; then
     echo "Config already exists: ${CONFIG_FILE}"
   else
-    cp "${EXAMPLE_CONFIG}" "${CONFIG_FILE}"
+    if import_clash_config ""; then
+      chmod 600 "${CONFIG_FILE}"
+      echo "Generated fail-closed config with SealTab node selector: ${CONFIG_FILE}"
+      echo "Run 'sealtab up' then 'sealtab ui' (or use SealClip tray) to pick a node."
+    else
+      cp "${EXAMPLE_CONFIG}" "${CONFIG_FILE}"
+      chmod 600 "${CONFIG_FILE}"
+      echo "Created config template: ${CONFIG_FILE}"
+      echo "No local Clash config auto-detected. Edit ${CONFIG_FILE} or run: sealtab sync-clash <path.yaml>"
+    fi
+  fi
+}
+
+cmd_sync_clash() {
+  local explicit_path="${1:-}"
+  mkdir -p "${SEALTAB_HOME}/mihomo" "${UI_DIR}" "${PROFILE_DIR}" "${SHARED_DIR}"
+  install_ui
+  local rc=0
+  import_clash_config "${explicit_path}" || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
     chmod 600 "${CONFIG_FILE}"
-    echo "Created config template: ${CONFIG_FILE}"
-    echo "Edit it with your proxy node before running: sealtab up"
+    echo "Updated fail-closed config: ${CONFIG_FILE}"
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "sealtab-proxy"; then
+      echo "Restarting sealtab-proxy to load updated nodes..."
+      dc restart mihomo >/dev/null 2>&1 || true
+    fi
+  elif [[ "${rc}" -eq 3 ]]; then
+    echo "Error: Neither python3 (PyYAML) nor ruby is available to parse Clash YAML." >&2
+    exit 1
+  else
+    if [[ -n "${explicit_path}" ]]; then
+      echo "Error: No valid proxy nodes found in ${explicit_path}" >&2
+    else
+      echo "No local Clash / Clash Verge / Mihomo config with valid nodes was found." >&2
+      echo "You can pass a YAML file explicitly: sealtab sync-clash /path/to/profile.yaml" >&2
+    fi
+    exit 1
   fi
 }
 
@@ -119,9 +404,9 @@ cmd_up() {
   fi
   if grep -q "your-server.example.com" "${CONFIG_FILE}"; then
     echo "Warning: ${CONFIG_FILE} still contains placeholder node settings." >&2
-    echo "Update your proxy credentials before expecting outbound connectivity." >&2
+    echo "Run 'sealtab sync-clash' to import local Clash nodes, or edit ${CONFIG_FILE}." >&2
   fi
-  mkdir -p "${PROFILE_DIR}" "${SHARED_DIR}"
+  mkdir -p "${UI_DIR}" "${PROFILE_DIR}" "${SHARED_DIR}"
   dc up -d
   echo "SealTab browser: http://127.0.0.1:${SEALTAB_PORT} (HTTPS: https://127.0.0.1:${SEALTAB_HTTPS_PORT})"
   echo "Mihomo Web UI:   http://127.0.0.1:${SEALTAB_UI_PORT}/ui"
@@ -144,8 +429,10 @@ cmd_ui() {
 cmd_check() {
   require_docker
   echo "Checking container egress IP via https://ip.sb ..."
-  if ip="$(docker exec sealtab-chromium curl -fsS --max-time 8 https://ip.sb 2>/dev/null)"; then
+  local ip=""
+  if ip="$(docker exec sealtab-chromium curl -fsS --max-time 10 https://ip.sb 2>/dev/null)" && [[ -n "${ip}" ]]; then
     echo "Container egress IP: ${ip}"
+    echo "Verify this matches your proxy node and differs from your host IP."
   else
     echo "Failed to reach external network (fail-closed working or proxy node unreachable)." >&2
     exit 1
@@ -156,21 +443,22 @@ cmd_watch() {
   require_docker
   local interval="${1:-15}"
   local last_ip=""
-  echo "Watching container egress IP every ${interval}s (Ctrl+C to stop)..."
+  echo "Watching SealTab egress IP every ${interval}s (Ctrl+C to stop)..."
   while true; do
-    local ts
+    local ts=""
     ts="$(date '+%H:%M:%S')"
-    if ip="$(docker exec sealtab-chromium curl -fsS --max-time 8 https://ip.sb 2>/dev/null | tr -d '[:space:]')"; then
+    local ip=""
+    if ip="$(docker exec sealtab-chromium curl -fsS --max-time 8 https://ip.sb 2>/dev/null)" && [[ -n "${ip}" ]]; then
       if [[ -n "${last_ip}" && "${ip}" != "${last_ip}" ]]; then
-        echo "[${ts}] ALERT: Egress IP changed (${last_ip} -> ${ip})"
-        notify "SealTab Egress Alert" "IP changed: ${last_ip} -> ${ip}"
+        echo "[${ts}] ALERT: Egress IP changed: ${last_ip} -> ${ip}"
+        notify "SealTab Alert" "Egress IP changed: ${last_ip} -> ${ip}"
       else
         echo "[${ts}] OK: ${ip}"
       fi
       last_ip="${ip}"
     else
-      echo "[${ts}] ALERT: Container unreachable (fail-closed active or proxy down)" >&2
-      notify "SealTab Egress Alert" "Proxy disconnected (fail-closed active)"
+      echo "[${ts}] ALERT: Container egress unreachable (fail-closed active)"
+      notify "SealTab Alert" "Container egress unreachable (fail-closed active)"
     fi
     sleep "${interval}"
   done
@@ -178,17 +466,12 @@ cmd_watch() {
 
 cmd_audit() {
   if ! command -v log >/dev/null 2>&1; then
-    echo "Error: 'sealtab audit' requires macOS unified logging ('log stream')." >&2
+    echo "Error: macOS unified 'log' command not found (audit is macOS-only)." >&2
     exit 1
   fi
-  echo "Monitoring macOS TCC ScreenCapture & pasteboard events (read-only, Ctrl+C to stop)..."
-  echo "Note: Alerts appear in this terminal and as macOS notifications; this does not block OS capture."
-  log stream --style compact --info --predicate '(subsystem == "com.apple.TCC" AND composedMessage CONTAINS "ScreenCapture") OR subsystem == "com.apple.pasteboard"' | while IFS= read -r line; do
-    printf '%s\n' "${line}"
-    if [[ "${line}" == *"ScreenCapture"* ]]; then
-      notify "SealTab ScreenCapture Notice" "macOS logged a ScreenCapture TCC event"
-    fi
-  done
+  echo "Streaming macOS TCC ScreenCapture & pasteboard events (read-only, Ctrl+C to stop)..."
+  /usr/bin/log stream --style compact --info \
+    --predicate '(subsystem == "com.apple.TCC" AND composedMessage CONTAINS "ScreenCapture") OR subsystem == "com.apple.pasteboard"'
 }
 
 cmd_clip() {
@@ -198,64 +481,62 @@ cmd_clip() {
     push)
       require_docker
       docker exec -i sealtab-chromium sh -c 'DISPLAY=${DISPLAY:-:1} xclip -selection clipboard 2>/dev/null || DISPLAY=${DISPLAY:-:1} xsel --clipboard --input'
-      echo "Injected stdin directly into container clipboard (bypassed host clipboard)."
+      echo "Injected stdin into container clipboard (host NSPasteboard untouched)." >&2
       ;;
     pull)
       require_docker
-      docker exec sealtab-chromium sh -c 'DISPLAY=${DISPLAY:-:1} xclip -selection clipboard -o 2>/dev/null || DISPLAY=${DISPLAY:-:1} xsel --clipboard --output'
+      docker exec sealtab-chromium sh -c 'DISPLAY=${DISPLAY:-:1} xclip -o -selection clipboard 2>/dev/null || DISPLAY=${DISPLAY:-:1} xsel --clipboard --output'
       ;;
     clear)
+      clear_host_clipboard
       if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
         clear_container_clipboard
       fi
-      clear_host_clipboard
       echo "Cleared host and container clipboards."
       ;;
     mark)
-      if ! command -v osascript >/dev/null 2>&1; then
-        echo "Error: 'sealtab clip mark' requires macOS osascript." >&2
+      if ! command -v swift >/dev/null 2>&1; then
+        echo "Error: swift not found (macOS Xcode Command Line Tools required)." >&2
         exit 1
       fi
-      local secret_text
-      secret_text="$(cat)"
-      osascript - "${secret_text}" <<'APPLESCRIPT'
-use framework "AppKit"
-on run argv
-  set pb to current application's NSPasteboard's generalPasteboard()
-  pb's clearContents()
-  pb's setString:"" forType:"org.nspasteboard.ConcealedType"
-  pb's setString:"" forType:"org.nspasteboard.TransientType"
-  pb's setString:(item 1 of argv) forType:(current application's NSPasteboardTypeString)
-end run
-APPLESCRIPT
-      echo "Copied to macOS clipboard with ConcealedType + TransientType markers."
+      swift -e '
+import Cocoa
+let data = FileHandle.standardInput.readDataToEndOfFile()
+let pb = NSPasteboard.general
+pb.clearContents()
+pb.setData(data, forType: .string)
+pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+pb.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+'
+      echo "Copied stdin to macOS clipboard with ConcealedType + TransientType markers." >&2
       ;;
     guard)
       local ttl="${1:-15}"
       if ! command -v pbpaste >/dev/null 2>&1; then
-        echo "Error: 'sealtab clip guard' requires macOS pbpaste/pbcopy." >&2
+        echo "Error: pbpaste not found (macOS required)." >&2
         exit 1
       fi
-      echo "Clipboard guard running (auto-clearing unchanged host clipboard after ${ttl}s, Ctrl+C to stop)..."
+      echo "Clipboard guard active: auto-clearing host clipboard after ${ttl}s idle (Ctrl+C to stop)..."
       local last_hash=""
       local changed_at=0
       while true; do
-        local current_hash
-        current_hash="$(pbpaste 2>/dev/null | shasum -a 256 | awk '{print $1}')"
-        local empty_hash="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        local now
-        now="$(date +%s)"
-        if [[ "${current_hash}" == "${empty_hash}" ]]; then
+        local cur=""
+        cur="$(pbpaste 2>/dev/null || true)"
+        if [[ -n "${cur}" ]]; then
+          local h=""
+          h="$(printf '%s' "${cur}" | shasum -a 256 | awk '{print $1}')"
+          local now=""
+          now="$(date +%s)"
+          if [[ "${h}" != "${last_hash}" ]]; then
+            last_hash="${h}"
+            changed_at="${now}"
+          elif (( now - changed_at >= ttl )); then
+            clear_host_clipboard
+            last_hash=""
+            echo "[$(date '+%H:%M:%S')] Auto-cleared host clipboard after ${ttl}s."
+          fi
+        else
           last_hash=""
-          changed_at=0
-        elif [[ "${current_hash}" != "${last_hash}" ]]; then
-          last_hash="${current_hash}"
-          changed_at="${now}"
-        elif (( changed_at > 0 && now - changed_at >= ttl )); then
-          clear_host_clipboard
-          echo "[$(date '+%H:%M:%S')] Cleared host clipboard after ${ttl}s TTL."
-          last_hash=""
-          changed_at=0
         fi
         sleep 2
       done
@@ -301,19 +582,20 @@ main() {
   shift || true
 
   case "${cmd}" in
-    init)    cmd_init ;;
-    up)      cmd_up ;;
-    down)    cmd_down ;;
-    open)    cmd_open ;;
-    ui)      cmd_ui ;;
-    check)   cmd_check ;;
-    watch)   cmd_watch "$@" ;;
-    audit)   cmd_audit ;;
-    clip)    cmd_clip "$@" ;;
-    status)  cmd_status ;;
-    logs)    cmd_logs "$@" ;;
-    wipe)    cmd_wipe ;;
-    version) echo "sealtab v${VERSION}" ;;
+    init)       cmd_init ;;
+    sync-clash) cmd_sync_clash "$@" ;;
+    up)         cmd_up ;;
+    down)       cmd_down ;;
+    open)       cmd_open ;;
+    ui)         cmd_ui ;;
+    check)      cmd_check ;;
+    watch)      cmd_watch "$@" ;;
+    audit)      cmd_audit ;;
+    clip)       cmd_clip "$@" ;;
+    status)     cmd_status ;;
+    logs)       cmd_logs "$@" ;;
+    wipe)       cmd_wipe ;;
+    version)    echo "sealtab v${VERSION}" ;;
     help|-h|--help) usage ;;
     *)
       echo "Unknown command: ${cmd}" >&2
